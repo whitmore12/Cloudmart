@@ -34,14 +34,16 @@ async function uploadMessageImage(file) {
   if (!file) return null;
   if (!file.type.startsWith("image/")) throw new Error("Please choose an image file.");
   if (file.size > 8 * 1024 * 1024) throw new Error("Images must be 8 MB or smaller.");
-  const signed = await msgPost("/api/uploads/message-presign", "POST", {
-    fileName: file.name, fileType: file.type, fileSize: file.size
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(window.location.origin + "/api/uploads/message", {
+    method: "POST",
+    body: form,
   });
-  const upload = await fetch(signed.uploadUrl, {
-    method: "PUT", headers: { "Content-Type": file.type }, body: file
-  });
-  if (!upload.ok) throw new Error("Image upload failed.");
-  return signed.imageUrl;
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) throw new Error((data && data.error) || "Image upload failed.");
+  return data.imageUrl;
 }
 
 /* ---------- index.html: message seller popup ---------- */

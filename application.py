@@ -668,43 +668,61 @@ def generate_presigned_upload_url():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-@app.route("/api/uploads/message-presign", methods=["POST", "OPTIONS"])
-def generate_message_presigned_upload_url():
+@app.route("/api/uploads/message", methods=["POST", "OPTIONS"])
+def upload_message_image():
     MAX_MESSAGE_IMAGE_BYTES = 8 * 1024 * 1024
     ALLOWED_MESSAGE_IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
     if request.method == "OPTIONS":
         return jsonify({"ok": True}), 200
 
-    data = request.get_json() or {}
-    file_name = data.get("fileName")
-    file_type = data.get("fileType") or ""
-    file_size = data.get("fileSize")
-    extension = os.path.splitext(file_name or "")[1].lower()
+    image = request.files.get("file")
+    file_name = image.filename if image else ""
+    file_type = image.mimetype if image else ""
+    extension = os.path.splitext(file_name)[1].lower()
     allowed_extensions = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
-    if not file_name or file_type not in ALLOWED_MESSAGE_IMAGE_TYPES:
+    if not image or not file_name or file_type not in ALLOWED_MESSAGE_IMAGE_TYPES:
         return jsonify({"error": "An image file is required"}), 400
     if extension not in allowed_extensions:
         return jsonify({"error": "Unsupported image type"}), 400
-    try:
-        file_size = int(file_size)
-    except (TypeError, ValueError):
-        return jsonify({"error": "Image size is required"}), 400
-    if file_size <= 0 or file_size > MAX_MESSAGE_IMAGE_BYTES:
+
+    image_bytes = image.read(MAX_MESSAGE_IMAGE_BYTES + 1)
+    if not image_bytes:
+        return jsonify({"error": "The image cannot be empty"}), 400
+    if len(image_bytes) > MAX_MESSAGE_IMAGE_BYTES:
         return jsonify({"error": "Images must be 8 MB or smaller"}), 400
 
     try:
         ext = extension or ".jpg"
         unique_name = f"messages/{uuid.uuid4()}{ext}"
-        upload_url = s3.generate_presigned_url(
-            "put_object",
-            Params={"Bucket": BUCKET_NAME, "Key": unique_name, "ContentType": file_type, "ContentLength": file_size},
-            ExpiresIn=300
+        s3.put_object(
+            Bucket=BUCKET_NAME,
+            Key=unique_name,
+            Body=image_bytes,
+            ContentType=file_type,
         )
-        image_url = f"https://{BUCKET_NAME}.s3.{AWS_REGION}.amazonaws.com/{unique_name}"
-        return jsonify({"uploadUrl": upload_url, "imageUrl": image_url, "maxBytes": MAX_MESSAGE_IMAGE_BYTES}), 200
+        return jsonify({
+            "imageUrl": f"/api/message-images/{unique_name}",
+            "maxBytes": MAX_MESSAGE_IMAGE_BYTES,
+        }), 201
     except Exception:
-        app.logger.exception("Message image presign failed")
-        return jsonify({"error": "Could not prepare message image upload"}), 500
+        app.logger.exception("Message image upload failed")
+        return jsonify({"error": "Could not upload message image"}), 500
+
+
+@app.get("/api/message-images/<path:key>")
+def serve_message_image(key):
+    if not key.startswith("messages/"):
+        return jsonify({"error": "Image not found."}), 404
+
+    try:
+        obj = s3.get_object(Bucket=BUCKET_NAME, Key=key)
+        return Response(
+            obj["Body"].read(),
+            mimetype=obj.get("ContentType", "application/octet-stream"),
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    except Exception:
+        return jsonify({"error": "Image not found."}), 404
 
 #Nickodemus
 @app.route("/api/uploads/profile-presign", methods=["POST", "OPTIONS"])
