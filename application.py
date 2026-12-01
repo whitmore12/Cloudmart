@@ -1179,6 +1179,84 @@ def initiate_purchase(listing_id):
         conn.close()
 
 
+def cleanup_expired_pins():
+    """Clean up expired PINs: refund buyers, reset listings to active."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        # Find all pending listings with expired PINs
+        cur.execute("""
+            SELECT 
+                l.id, l.user_id, l.buyer_email, l.price, l.verification_pin, l.pin_expires_at
+            FROM listings l
+            WHERE COALESCE(l.status, 'active') = 'pending'
+              AND l.pin_expires_at IS NOT NULL
+              AND l.pin_expires_at < CURRENT_TIMESTAMP
+              AND l.verification_pin IS NOT NULL
+        """)
+        expired_listings = cur.fetchall()
+        
+        for listing in expired_listings:
+            listing_id, seller_id, buyer_email, price, pin, pin_expires_at = listing
+            
+            # Find buyer by email
+            cur.execute("SELECT id FROM users WHERE LOWER(email) = LOWER(%s)", (buyer_email,))
+            buyer_row = cur.fetchone()
+            if not buyer_row:
+                continue
+            buyer_id = buyer_row[0]
+            
+            # Refund buyer's pirate_dollars
+            cur.execute("UPDATE users SET pirate_dollars = pirate_dollars + %s WHERE id = %s", (price, buyer_id))
+            
+            # Create refund transaction
+            cur.execute("""
+                INSERT INTO transactions (from_user_id, to_user_id, amount, type)
+                VALUES (%s, %s, %s, 'refund')
+            """, (seller_id, buyer_id, price))
+            
+            # Reset listing to active and clear PIN fields
+            cur.execute("""
+                UPDATE listings
+                SET status = 'active',
+                    buyer_email = NULL,
+                    verification_pin = NULL,
+                    pin_expires_at = NULL,
+                    pin_verified_by_seller = FALSE,
+                    pin_verified_at = NULL
+                WHERE id = %s
+            """, (listing_id,))
+        
+        if expired_listings:
+            conn.commit()
+        return len(expired_listings)
+    except Exception as e:
+        conn.rollback()
+        app.logger.error(f"Error cleaning up expired PINs: {e}")
+        return 0
+    finally:
+        cur.close()
+        conn.close()
+
+
+@app.route("/api/listings/cleanup-expired-pins", methods=["POST"])
+def cleanup_expired_pins_endpoint():
+    """Manual endpoint to clean up expired PINs. Can be called by admin or cron."""
+    data = request.get_json() or {}
+    user_role = data.get("role")
+    
+    # Only allow admins to trigger manual cleanup
+    if user_role != "admin":
+        return jsonify({"error": "Admin access required"}), 403
+    
+    count = cleanup_expired_pins()
+    return jsonify({
+        "success": True,
+        "message": f"Cleaned up {count} expired PIN(s)",
+        "cleaned_count": count
+    }), 200
+
+
 @app.route("/api/listings/<int:listing_id>/confirm-purchase", methods=["POST"])
 def confirm_purchase(listing_id):
     """Seller confirms purchase with PIN. Transfers funds, marks as sold."""
@@ -1301,6 +1379,9 @@ def confirm_purchase(listing_id):
 
 @app.route("/api/listings/<int:listing_id>/get-pin", methods=["GET"])
 def get_pin(listing_id):
+    # Clean up expired PINs first (in case this listing's PIN expired)
+    cleanup_expired_pins()
+    
     user_id = request.args.get("user_id", type=int)
     user_role = request.args.get("role")
 
@@ -1726,6 +1807,9 @@ def get_bought_items(buyer_email):
 @app.route("/api/listings/pending/<path:buyer_email>", methods=["GET"])
 def get_pending_purchases(buyer_email):
     """Get all pending purchases for a buyer (listings where buyer initiated but seller hasn't confirmed)"""
+    # Clean up expired PINs first
+    cleanup_expired_pins()
+    
     conn = get_db_connection()
     cur = conn.cursor()
 
@@ -1777,6 +1861,9 @@ def get_pending_purchases(buyer_email):
 @app.route("/api/listings/pending", methods=["GET"])
 def get_pending_listings():
     """Get pending listings for current user - works for both buyers and sellers"""
+    # Clean up expired PINs first
+    cleanup_expired_pins()
+    
     user_id = request.args.get("user_id", type=int)
     user_role = request.args.get("role")
     
