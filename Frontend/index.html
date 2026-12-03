@@ -369,7 +369,8 @@ if (!user || user.role !== "admin") {
   if (adminBtn) adminBtn.style.display = "none";
 }
 
-function logout() {
+async function logout() {
+  try { await fetch(`${API}/api/auth/logout`, { method: "POST" }); } catch (e) {}
   localStorage.clear();
   window.location.href = "Signin.html";
 }

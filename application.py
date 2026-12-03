@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify, send_from_directory, Response
+from flask import Flask, request, jsonify, send_from_directory, Response, session
 from flask_cors import CORS
 from sshtunnel import SSHTunnelForwarder
 import psycopg
@@ -13,6 +13,7 @@ import subprocess
 import hmac
 import re
 import time
+import math
 from dotenv import load_dotenv
 from backend.Wallet import get_balance, update_money
 
@@ -32,7 +33,62 @@ from word_filter import contains_profanity
 app = Flask(__name__)
 # Explicit WSGI alias for Vercel's Python entrypoint detector.
 handler = app
+app.secret_key = os.getenv("FLASK_SECRET_KEY") or secrets.token_hex(32)
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
 CORS(app)
+
+
+@app.after_request
+def disable_wallet_api_caching(response):
+    """Wallet data is user-specific and must not be cached by CloudFront."""
+    if request.path.startswith("/api/wallet/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
+def current_session_user_id():
+    """Return the authenticated user ID from the signed server-side session."""
+    user_id = session.get("user_id")
+    try:
+        return int(user_id) if user_id is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def current_session_is_admin():
+    """Verify the current session's role against the database."""
+    user_id = current_session_user_id()
+    if user_id is None:
+        return False
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT LOWER(role) FROM users WHERE id = %s", (user_id,))
+        row = cur.fetchone()
+        return bool(row and row[0] == "admin")
+    finally:
+        cur.close()
+        conn.close()
+
+
+def current_session_user_email():
+    """Return the authenticated user's email from the database."""
+    user_id = current_session_user_id()
+    if user_id is None:
+        return None
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT email FROM users WHERE id = %s", (user_id,))
+        row = cur.fetchone()
+        return row[0] if row else None
+    finally:
+        cur.close()
+        conn.close()
 
 
 @app.get("/")
@@ -521,6 +577,9 @@ def login():
         return jsonify({"error": "Invalid credentials"}), 401
 
     _login_attempts.pop(username, None)
+    session.clear()
+    session["user_id"] = user[0]
+    session["role"] = user[4]
     return jsonify({
         "user": {
             "id": user[0],
@@ -530,6 +589,12 @@ def login():
             "profile_image": user[5]
         }
     }), 200
+
+
+@app.post("/api/auth/logout")
+def logout():
+    session.clear()
+    return jsonify({"success": True}), 200
 
 
 # ========================
@@ -1031,9 +1096,11 @@ def get_listing_by_id(listing_id):
 
 @app.route("/api/listings/<int:listing_id>", methods=["PUT"])
 def update_listing(listing_id):
-    data = request.get_json()
-    user_id = data.get("user_id")
-    user_role = data.get("role")
+    data = request.get_json(silent=True) or {}
+    user_id = current_session_user_id()
+    if user_id is None:
+        return jsonify({"error": "Authentication required"}), 401
+    is_admin = current_session_is_admin()
 
     field_error = check_listing_fields(data)
     if field_error:
@@ -1052,7 +1119,7 @@ def update_listing(listing_id):
         if not row:
             return jsonify({"error": "Listing not found"}), 404
 
-        if user_role != "admin" and int(row[0]) != int(user_id):
+        if not is_admin and int(row[0]) != user_id:
             return jsonify({"error": "Forbidden"}), 403
 
         cur.execute("""
@@ -1089,7 +1156,36 @@ def update_listing(listing_id):
 # Edited By Taj Brown
 @app.route("/api/listings/<int:listing_id>/mark-sold", methods=["PUT"])
 def mark_listing_sold(listing_id):
-    data = request.get_json()
+    user_id = current_session_user_id()
+    if user_id is None:
+        return jsonify({"error": "Authentication required"}), 401
+    is_admin = current_session_is_admin()
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            UPDATE listings
+            SET status = 'sold'
+            WHERE id = %s
+              AND (%s OR user_id = %s)
+              AND COALESCE(status, 'active') = 'active'
+            """,
+            (listing_id, is_admin, user_id),
+        )
+        if cur.rowcount != 1:
+            conn.rollback()
+            return jsonify({"error": "Listing not found, unavailable, or forbidden"}), 409
+        conn.commit()
+        return jsonify({"success": True, "status": "sold"}), 200
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": str(e)}), 500
+    finally:
+        cur.close()
+        conn.close()
+
  # ========================
  # PURCHASE FLOW: Buyer initiates -> Seller confirms with PIN
  # ========================
@@ -1098,11 +1194,10 @@ def mark_listing_sold(listing_id):
 def initiate_purchase(listing_id):
     """Buyer initiates purchase. Generates PIN, sets status to 'pending', holds funds."""
     data = request.get_json() or {}
-    user_id = data.get("user_id")
-    user_role = data.get("role")
+    user_id = current_session_user_id()
 
     if not user_id:
-        return jsonify({"error": "user_id is required"}), 400
+        return jsonify({"error": "Authentication required"}), 401
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -1193,6 +1288,7 @@ def cleanup_expired_pins():
               AND l.pin_expires_at IS NOT NULL
               AND l.pin_expires_at < CURRENT_TIMESTAMP
               AND l.verification_pin IS NOT NULL
+            FOR UPDATE SKIP LOCKED
         """)
         expired_listings = cur.fetchall()
         
@@ -1242,11 +1338,8 @@ def cleanup_expired_pins():
 @app.route("/api/listings/cleanup-expired-pins", methods=["POST"])
 def cleanup_expired_pins_endpoint():
     """Manual endpoint to clean up expired PINs. Can be called by admin or cron."""
-    data = request.get_json() or {}
-    user_role = data.get("role")
-    
     # Only allow admins to trigger manual cleanup
-    if user_role != "admin":
+    if not current_session_is_admin():
         return jsonify({"error": "Admin access required"}), 403
     
     count = cleanup_expired_pins()
@@ -1261,8 +1354,10 @@ def cleanup_expired_pins_endpoint():
 def confirm_purchase(listing_id):
     """Seller confirms purchase with PIN. Transfers funds, marks as sold."""
     data = request.get_json() or {}
-    user_id = data.get("user_id")
-    user_role = data.get("role")
+    user_id = current_session_user_id()
+    is_admin = current_session_is_admin()
+    if user_id is None:
+        return jsonify({"error": "Authentication required"}), 401
     pin = (data.get("pin") or "").strip()
 
     if not pin or len(pin) != 4 or not pin.isdigit():
@@ -1322,7 +1417,7 @@ def confirm_purchase(listing_id):
             conn.commit()
             return jsonify({"error": "PIN has expired. Purchase cancelled, funds refunded."}), 401
 
-        if int(user_id) != int(seller_id) and user_role != "admin":
+        if user_id != int(seller_id) and not is_admin:
             return jsonify({"error": "Only the seller can confirm this purchase"}), 403
 
         if verified_by_seller:
@@ -1382,11 +1477,11 @@ def get_pin(listing_id):
     # Clean up expired PINs first (in case this listing's PIN expired)
     cleanup_expired_pins()
     
-    user_id = request.args.get("user_id", type=int)
-    user_role = request.args.get("role")
+    user_id = current_session_user_id()
+    is_admin = current_session_is_admin()
 
     if not user_id:
-        return jsonify({"error": "user_id is required"}), 400
+        return jsonify({"error": "Authentication required"}), 401
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -1420,7 +1515,7 @@ def get_pin(listing_id):
             is_buyer = True
         elif int(user_id) == int(seller_id):
             is_seller = True
-        elif user_role != "admin":
+        elif not is_admin:
             return jsonify({"error": "Not authorized to view this PIN"}), 403
 
         return jsonify({
@@ -1445,10 +1540,8 @@ def get_pin(listing_id):
 @app.route("/api/listings/<int:listing_id>/admin-bypass-pin", methods=["POST"])
 def admin_bypass_pin(listing_id):
     data = request.get_json() or {}
-    user_id = data.get("user_id")
-    user_role = data.get("role")
 
-    if user_role != "admin":
+    if not current_session_is_admin():
         return jsonify({"error": "Admin access required"}), 403
 
     conn = get_db_connection()
@@ -1509,9 +1602,10 @@ def admin_bypass_pin(listing_id):
 
 @app.route("/api/listings/<int:listing_id>/mark-active", methods=["PUT"])
 def mark_listing_active(listing_id):
-    data = request.get_json()
-    user_id = data.get("user_id")
-    user_role = data.get("role")
+    user_id = current_session_user_id()
+    if user_id is None:
+        return jsonify({"error": "Authentication required"}), 401
+    is_admin = current_session_is_admin()
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -1523,7 +1617,7 @@ def mark_listing_active(listing_id):
         if not row:
             return jsonify({"error": "Listing not found"}), 404
 
-        if user_role != "admin" and int(row[0]) != int(user_id):
+        if not is_admin and int(row[0]) != user_id:
             return jsonify({"error": "Forbidden"}), 403
 
         current_status = (row[1] or "active").lower()
@@ -1552,9 +1646,10 @@ def mark_listing_active(listing_id):
 #Ayinde
 @app.route("/api/listings/<int:listing_id>", methods=["DELETE"])
 def delete_listing(listing_id):
-    data = request.get_json() or {}
-    user_id = data.get("user_id")
-    user_role = data.get("role")
+    user_id = current_session_user_id()
+    if user_id is None:
+        return jsonify({"error": "Authentication required"}), 401
+    is_admin = current_session_is_admin()
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -1566,7 +1661,7 @@ def delete_listing(listing_id):
         if not row:
             return jsonify({"error": "Listing not found"}), 404
 
-        if user_role != "admin" and int(row[0]) != int(user_id):
+        if not is_admin and int(row[0]) != user_id:
             return jsonify({"error": "Forbidden"}), 403
 
         current_status = (row[1] or "active").lower()
@@ -1583,7 +1678,7 @@ def delete_listing(listing_id):
 
         conn.commit()
 
-        actor = f"Admin (ID: {user_id})" if user_role == "admin" else f"User {user_id}"
+        actor = f"Admin (ID: {user_id})" if is_admin else f"User {user_id}"
         log_action(actor, "DELETE_LISTING", f"Listing #{listing_id}")
         return jsonify({"success": True, "message": "Listing soft deleted"}), 200
 
@@ -1629,12 +1724,14 @@ def get_user_by_username(username):
 @app.route("/api/users/<int:user_id>/profile", methods=["PUT"])
 def update_user_profile(user_id):
     data = request.get_json() or {}
-    requester_id = data.get("user_id")
-    requester_role = data.get("role")
+    requester_id = current_session_user_id()
+    requester_is_admin = current_session_is_admin()
     new_username = (data.get("username") or "").strip()
     profile_image = (data.get("profile_image") or "").strip()
 
-    if requester_role != "admin" and int(requester_id) != int(user_id):
+    if requester_id is None:
+        return jsonify({"error": "Authentication required"}), 401
+    if not requester_is_admin and requester_id != int(user_id):
         return jsonify({"error": "Forbidden"}), 403
 
     if not new_username:
@@ -1809,6 +1906,9 @@ def get_pending_purchases(buyer_email):
     """Get all pending purchases for a buyer (listings where buyer initiated but seller hasn't confirmed)"""
     # Clean up expired PINs first
     cleanup_expired_pins()
+    session_email = current_session_user_email()
+    if not session_email or session_email.lower() != buyer_email.lower():
+        return jsonify({"error": "Authentication required"}), 401
     
     conn = get_db_connection()
     cur = conn.cursor()
@@ -1864,17 +1964,17 @@ def get_pending_listings():
     # Clean up expired PINs first
     cleanup_expired_pins()
     
-    user_id = request.args.get("user_id", type=int)
-    user_role = request.args.get("role")
+    user_id = current_session_user_id()
+    is_admin = current_session_is_admin()
     
     if not user_id:
-        return jsonify({"error": "user_id is required"}), 400
+        return jsonify({"error": "Authentication required"}), 401
 
     conn = get_db_connection()
     cur = conn.cursor()
 
     try:
-        if user_role == "admin":
+        if is_admin:
             # Admin sees all pending
             cur.execute("""
                 SELECT
@@ -1938,6 +2038,10 @@ def get_pending_listings():
 @app.route("/api/returns/buyer/<path:buyer_email>", methods=["GET"])
 def get_return_requests_for_buyer(buyer_email):
     """Get all return requests made by a buyer (for return history)"""
+    session_email = (current_session_user_email() or "").strip().lower()
+    if not session_email or session_email != buyer_email.strip().lower():
+        return jsonify({"error": "Authentication required"}), 401
+
     conn = get_db_connection()
     cur = conn.cursor()
 
@@ -1962,7 +2066,7 @@ def get_return_requests_for_buyer(buyer_email):
         LEFT JOIN users u ON l.user_id = u.id
         WHERE LOWER(rr.buyer_email) = LOWER(%s)
         ORDER BY rr.created_at DESC
-    """, (buyer_email,))
+    """, (session_email,))
 
     rows = cur.fetchall()
     cur.close()
@@ -1993,12 +2097,12 @@ def get_return_requests_for_buyer(buyer_email):
 def create_return_request():
     data = request.get_json() or {}
     listing_id = data.get("listing_id")
-    buyer_id = data.get("buyer_id")
-    buyer_email = (data.get("buyer_email") or "").strip().lower()
+    buyer_id = current_session_user_id()
+    buyer_email = (current_session_user_email() or "").strip().lower()
     reason = (data.get("reason") or "").strip()
 
     if not listing_id or not buyer_id or not buyer_email or not reason:
-        return jsonify({"error": "listing_id, buyer_id, buyer_email, and reason are required"}), 400
+        return jsonify({"error": "listing_id and reason are required"}), 400
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -2075,6 +2179,8 @@ def create_return_request():
 #Nickodemus
 @app.route("/api/returns/seller/<int:seller_id>", methods=["GET"])
 def get_return_requests_for_seller(seller_id):
+    if current_session_user_id() != seller_id and not current_session_is_admin():
+        return jsonify({"error": "Forbidden"}), 403
     conn = get_db_connection()
     cur = conn.cursor()
 
@@ -2128,8 +2234,10 @@ def get_return_requests_for_seller(seller_id):
 @app.route("/api/returns/<int:return_id>/review", methods=["PUT"])
 def review_return_request(return_id):
     data = request.get_json() or {}
-    seller_id = data.get("seller_id")
-    user_role = data.get("role")
+    session_user_id = current_session_user_id()
+    is_admin = current_session_is_admin()
+    if session_user_id is None:
+        return jsonify({"error": "Authentication required"}), 401
     action = (data.get("action") or "").strip().lower()
     seller_note = (data.get("seller_note") or "").strip()
 
@@ -2141,9 +2249,11 @@ def review_return_request(return_id):
 
     try:
         cur.execute("""
-            SELECT id, listing_id, seller_id, status
-            FROM return_requests
-            WHERE id = %s
+            SELECT rr.id, rr.listing_id, rr.seller_id, rr.buyer_id, rr.status, l.price
+            FROM return_requests rr
+            JOIN listings l ON l.id = rr.listing_id
+            WHERE rr.id = %s
+            FOR UPDATE
         """, (return_id,))
         return_row = cur.fetchone()
 
@@ -2152,15 +2262,33 @@ def review_return_request(return_id):
 
         listing_id = return_row[1]
         request_seller_id = return_row[2]
-        request_status = (return_row[3] or "").lower()
+        request_buyer_id = return_row[3]
+        request_status = (return_row[4] or "").lower()
+        return_amount = float(return_row[5] or 0)
 
         if request_status != "pending":
             return jsonify({"error": "This return request has already been reviewed"}), 400
 
-        if user_role != "admin" and int(request_seller_id) != int(seller_id):
+        if not is_admin and request_seller_id != session_user_id:
             return jsonify({"error": "Forbidden"}), 403
 
         new_status = "approved" if action == "approve" else "denied"
+
+        if action == "approve":
+            # Lock both balances in a stable order before changing either one.
+            # This keeps the refund atomic and avoids concurrent refund races.
+            if request_seller_id == request_buyer_id:
+                return jsonify({"error": "Seller and buyer must be different users"}), 400
+            balance_ids = sorted({int(request_seller_id), int(request_buyer_id)})
+            cur.execute(
+                "SELECT id, pirate_dollars FROM users WHERE id IN (%s, %s) ORDER BY id FOR UPDATE",
+                (balance_ids[0], balance_ids[1]),
+            )
+            balances = {row[0]: float(row[1] or 0) for row in cur.fetchall()}
+            if request_seller_id not in balances or request_buyer_id not in balances:
+                return jsonify({"error": "Seller or buyer not found"}), 404
+            if balances[request_seller_id] < return_amount:
+                return jsonify({"error": "Seller has insufficient funds for the refund"}), 400
 
         cur.execute("""
             UPDATE return_requests
@@ -2171,6 +2299,21 @@ def review_return_request(return_id):
         """, (new_status, seller_note if seller_note else None, return_id))
 
         if action == "approve":
+            cur.execute(
+                "UPDATE users SET pirate_dollars = pirate_dollars - %s WHERE id = %s",
+                (return_amount, request_seller_id),
+            )
+            cur.execute(
+                "UPDATE users SET pirate_dollars = pirate_dollars + %s WHERE id = %s",
+                (return_amount, request_buyer_id),
+            )
+            cur.execute(
+                """
+                INSERT INTO transactions (from_user_id, to_user_id, amount, type)
+                VALUES (%s, %s, %s, 'refund')
+                """,
+                (request_seller_id, request_buyer_id, return_amount),
+            )
             cur.execute("""
                 UPDATE listings
                 SET status = 'active',
@@ -2179,9 +2322,9 @@ def review_return_request(return_id):
             """, (listing_id,))
 
         conn.commit()
-      
-        actor = f"Admin (ID: {user_id})" if user_role == "admin" else f"User {user_id}"
-        log_action(actor, "DELETE_LISTING", f"Listing #{listing_id}")
+
+        actor = f"Admin (ID: {session_user_id})" if is_admin else f"User {session_user_id}"
+        log_action(actor, "REVIEW_RETURN", f"Return #{return_id}")
 
         return jsonify({
             "success": True,
@@ -2207,7 +2350,7 @@ MAX_MESSAGE_LENGTH = 2000
 @app.route("/api/messages", methods=["POST"])
 def send_message():
     data = request.get_json() or {}
-    sender_id = data.get("sender_id")
+    sender_id = current_session_user_id()
     receiver_id = data.get("receiver_id")
     listing_id = data.get("listing_id")
     body = (data.get("body") or "").strip()
@@ -2215,9 +2358,10 @@ def send_message():
 
     if not sender_id or not receiver_id or not listing_id or (not body and not image_url):
         return jsonify({"error": "sender_id, receiver_id, listing_id, and a message or image are required"}), 400
+    if image_url and not image_url.startswith("/api/message-images/messages/"):
+        return jsonify({"error": "Invalid message image"}), 400
 
     try:
-        sender_id = int(sender_id)
         receiver_id = int(receiver_id)
         listing_id = int(listing_id)
     except (TypeError, ValueError):
@@ -2282,10 +2426,10 @@ def send_message():
 # 2) List my chats (one per item + other person, newest first)
 @app.route("/api/messages/chats", methods=["GET"])
 def list_my_chats():
-    user_id = request.args.get("user_id", type=int)
+    user_id = current_session_user_id()
 
     if not user_id:
-        return jsonify({"error": "user_id is required"}), 400
+        return jsonify({"error": "Authentication required"}), 401
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -2351,12 +2495,12 @@ def list_my_chats():
 # 3) Open one chat (all messages for one item between me and one other person)
 @app.route("/api/messages/chat", methods=["GET"])
 def get_chat():
-    user_id = request.args.get("user_id", type=int)
+    user_id = current_session_user_id()
     other_user_id = request.args.get("other_user_id", type=int)
     listing_id = request.args.get("listing_id", type=int)
 
     if not user_id or not other_user_id or not listing_id:
-        return jsonify({"error": "user_id, other_user_id, and listing_id are required"}), 400
+        return jsonify({"error": "Authentication required"}), 401
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -2371,6 +2515,8 @@ def get_chat():
 
         if not info:
             return jsonify({"error": "Listing or user not found"}), 404
+        if user_id != info[3] and user_id != other_user_id:
+            return jsonify({"error": "Forbidden"}), 403
 
         cur.execute("""
             SELECT id, sender_id, receiver_id, body, image_url, created_at, is_read
@@ -2419,12 +2565,12 @@ def get_chat():
 @app.route("/api/messages/read", methods=["PUT"])
 def mark_chat_read():
     data = request.get_json() or {}
-    user_id = data.get("user_id")
+    user_id = current_session_user_id()
     other_user_id = data.get("other_user_id")
     listing_id = data.get("listing_id")
 
     if not user_id or not other_user_id or not listing_id:
-        return jsonify({"error": "user_id, other_user_id, and listing_id are required"}), 400
+        return jsonify({"error": "Authentication required"}), 401
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -2459,10 +2605,10 @@ def mark_chat_read():
 # ========================
 @app.route("/api/wishlist", methods=["GET"])
 def get_wishlist():
-    user_id = request.args.get("user_id")
+    user_id = current_session_user_id()
 
     if not user_id:
-        return jsonify([]), 200
+        return jsonify({"error": "Authentication required"}), 401
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -2500,9 +2646,12 @@ def get_wishlist():
 
 @app.route("/api/wishlist", methods=["POST"])
 def add_to_wishlist():
-    data = request.get_json()
-    user_id = data.get("user_id")
+    data = request.get_json(silent=True) or {}
+    user_id = current_session_user_id()
     listing_id = data.get("listing_id")
+
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -2535,7 +2684,10 @@ def add_to_wishlist():
 
 @app.route("/api/wishlist/<int:listing_id>", methods=["DELETE"])
 def remove_from_wishlist(listing_id):
-    user_id = request.args.get("user_id")
+    user_id = current_session_user_id()
+
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -2557,9 +2709,9 @@ def remove_from_wishlist(listing_id):
 # ========================
 @app.route("/api/wallet/balance", methods=["GET"])
 def get_wallet_balance():
-    user_id = request.args.get("user_id", type=int)
-    if not user_id:
-        return jsonify({"error": "user_id required"}), 400
+    user_id = current_session_user_id()
+    if user_id is None:
+        return jsonify({"error": "Authentication required"}), 401
     try:
         conn = get_db_connection()
         try:
@@ -2574,40 +2726,64 @@ def get_wallet_balance():
 
 @app.route("/api/wallet/history", methods=["GET"])
 def get_wallet_history():
-    user_id = request.args.get("user_id", type=int)
-    if not user_id:
-        return jsonify({"error": "user_id required"}), 400
+    user_id = current_session_user_id()
+    if user_id is None:
+        return jsonify({"error": "Authentication required"}), 401
     try:
         from backend.Wallet import get_transaction_history
-        return jsonify(get_transaction_history(user_id, 50, 0)), 200
+        limit = min(max(request.args.get("limit", 50, type=int), 1), 100)
+        offset = max(request.args.get("offset", 0, type=int), 0)
+        return jsonify(get_transaction_history(get_db_connection, user_id, limit, offset)), 200
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
 @app.route("/api/wallet/adjust", methods=["POST"])
 def wallet_adjust():
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     action = data.get("action")
-    user_id = data.get("user_id")
-    amount = float(data.get("amount", 0))
-
+    user_id = current_session_user_id()
+    if user_id is None:
+        return jsonify({"error": "Authentication required"}), 401
+    try:
+        amount = float(data.get("amount", 0))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid parameters"}), 400
+    if amount <= 0 or not math.isfinite(amount):
+        return jsonify({"error": "Amount must be greater than zero"}), 400
+    if action not in {"add", "remove"}:
+        return jsonify({"error": "Invalid action"}), 400
     conn = get_db_connection()
     cur = conn.cursor()
 
-    current_balance = get_balance(cur, user_id)
-    if current_balance is None:
+    cur.execute("SELECT pirate_dollars FROM users WHERE id = %s FOR UPDATE", (user_id,))
+    balance_row = cur.fetchone()
+    if balance_row is None:
         conn.close()
         return jsonify({"error": "User not found"}), 404
+    current_balance = float(balance_row[0] or 0)
 
     if action == "add":
         new_balance = current_balance + amount
+        transaction_type = "deposit"
     elif action == "remove":
         if current_balance < amount:
             conn.close()
             return jsonify({"error": "Insufficient funds"}), 400
         new_balance = current_balance - amount
-    else:
-        conn.close()
-        return jsonify({"error": "Invalid action"}), 400
+        transaction_type = "withdrawal"
+
+    cur.execute(
+        """
+        INSERT INTO transactions (from_user_id, to_user_id, amount, type)
+        VALUES (%s, %s, %s, %s)
+        """,
+        (
+            None if action == "add" else user_id,
+            user_id if action == "add" else None,
+            amount,
+            transaction_type,
+        ),
+    )
 
     update_money(conn, cur, user_id, new_balance)
     conn.close()
@@ -2618,11 +2794,15 @@ def wallet_adjust():
 def wallet_transfer():
     data = request.get_json() or {}
     try:
-        buyer_id = int(data.get("buyer_id"))
+        buyer_id = current_session_user_id()
         seller_id = int(data.get("seller_id"))
         amount = float(data.get("amount"))
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid parameters"}), 400
+    if buyer_id is None:
+        return jsonify({"error": "Authentication required"}), 401
+    if buyer_id == seller_id or amount <= 0 or not math.isfinite(amount):
+        return jsonify({"error": "Amount must be greater than zero and users must be different"}), 400
     try:
         from backend.Wallet import transfer_money
         conn = get_db_connection()
@@ -2640,9 +2820,7 @@ def wallet_transfer():
 # ========================
 @app.route("/api/admin/dashboard", methods=["GET"])
 def get_admin_dashboard():
-    role = request.args.get("role")
-
-    if role != "admin":
+    if not current_session_is_admin():
         return jsonify({"error": "Forbidden"}), 403
 
    #  LOG ACTION 

@@ -108,7 +108,11 @@ const userDisplay = document.getElementById("userDisplay");
 if (user) userDisplay.textContent = "Hi, " + (user.username || "User");
 else window.location.href = "Signin.html";
 
-function logout() { localStorage.clear(); window.location.href = "Signin.html"; }
+async function logout() {
+  try { await fetch(`${API}/api/auth/logout`, { method: "POST" }); } catch (e) {}
+  localStorage.clear();
+  window.location.href = "Signin.html";
+}
 
 async function loadBalance() {
   try {

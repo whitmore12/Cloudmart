@@ -40,13 +40,41 @@ def transfer_money(conn, buyer_Id, seller_Id, cost):
     '''
     cur = conn.cursor()
     try:
-        if not check_for_sufficent_funds(cur, buyer_Id, cost) or get_balance(cur, seller_Id) is None:
+        if buyer_Id == seller_Id or cost <= 0:
             conn.rollback()
             return 1
-        buyer_updated_money = get_balance(cur, buyer_Id) - cost
-        seller_updated_money = get_balance(cur, seller_Id) + cost
+
+        # Lock both balance rows in a stable order so concurrent transfers
+        # cannot overwrite one another's balance updates.
+        cur.execute(
+            """
+            SELECT id, pirate_dollars
+            FROM users
+            WHERE id IN (%s, %s)
+            ORDER BY id
+            FOR UPDATE
+            """,
+            (buyer_Id, seller_Id),
+        )
+        balances = {row[0]: float(row[1] or 0) for row in cur.fetchall()}
+        if buyer_Id not in balances or seller_Id not in balances:
+            conn.rollback()
+            return 1
+        if balances[buyer_Id] < cost:
+            conn.rollback()
+            return 1
+
+        buyer_updated_money = balances[buyer_Id] - cost
+        seller_updated_money = balances[seller_Id] + cost
         _set_balance(cur, buyer_Id, buyer_updated_money)
         _set_balance(cur, seller_Id, seller_updated_money)
+        cur.execute(
+            """
+            INSERT INTO transactions (from_user_id, to_user_id, amount, type)
+            VALUES (%s, %s, %s, 'transfer')
+            """,
+            (buyer_Id, seller_Id, cost),
+        )
         conn.commit()
         return 0
     except Exception:
