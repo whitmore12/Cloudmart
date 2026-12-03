@@ -1867,7 +1867,7 @@ def get_pending_listings():
     conn = get_db_connection()
     cur = conn.cursor()
 
-   try:
+    try:
         cur.execute("SELECT LOWER(email) FROM users WHERE id = %s", (user_id,))
         user_row = cur.fetchone()
 
