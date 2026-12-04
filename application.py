@@ -943,6 +943,15 @@ def check_listing_fields(data):
             return "Please pick a fit."
         if data.get("size") not in SIZES_BY_CATEGORY[category]:
             return "Please pick a valid size."
+          
+    # Edited by Makaila Williams 12/3/26
+    # Purpose: the server never checked the price, so a negative price sent straight to the api would add money to the buyer
+    try:
+        price = float(data.get("price"))
+    except (TypeError, ValueError):
+        return "Please enter a valid price."
+    if not (0 <= price < 1000000):
+        return "Price must be 0 or more and less than 1,000,000."
     return None
 
 
