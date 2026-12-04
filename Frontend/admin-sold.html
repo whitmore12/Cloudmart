@@ -29,7 +29,7 @@
       <thead>
         <tr>
           <th>ID</th>
-          <th>User ID</th>
+          <th>Username</th>
           <th>Title</th>
           <th>Price</th>
           <th>Category</th>
@@ -74,7 +74,7 @@
           body.innerHTML += `
             <tr>
               <td>${l.id}</td>
-              <td>${l.user_id}</td>
+              <td>${escapeHtml(l.username || "Unknown")}</td>
               <td>${escapeHtml(l.title)}</td>
               <td>$${Number(l.price).toFixed(2)}</td>
               <td>${escapeHtml(l.category)}</td>

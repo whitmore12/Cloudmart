@@ -817,7 +817,7 @@ function renderListingCard(item, options = {}) {
   const safeCategory = escapeHtml(item.category);
   const safeCondition = escapeHtml(item.condition);
   const safeImage = escapeHtml(item.image);
-  const safeBuyerEmail = escapeHtml(item.buyer_email || "");
+  const safeBuyerUsername = escapeHtml(item.buyer_username || "");
   const safeReturnReason = escapeHtml(item.return_reason || "");
   const safeSellerNote = escapeHtml(item.seller_note || "");
   const displayPrice = Number(item.price || 0).toFixed(2);
@@ -956,7 +956,7 @@ function renderListingCard(item, options = {}) {
         <p class="meta">${safeCategory} • ${safeCondition}</p>
         <span class="badge ${badgeClass}">${badgeLabel}</span>
         ${contextBadge}
-        ${(!isBoughtItem && isOwnProfile && status === "sold" && safeBuyerEmail) ? `<p class="meta">Buyer: ${safeBuyerEmail}</p>` : ""}
+        ${(!isBoughtItem && isOwnProfile && status === "sold" && safeBuyerUsername) ? `<p class="meta">Buyer: ${safeBuyerUsername}</p>` : ""}
         ${isBoughtItem ? `<p class="meta">Seller: ${escapeHtml(item.seller || "Unknown")}</p>` : ""}
         ${pinSection}
         ${extraInfo}
@@ -971,7 +971,7 @@ function renderReturnRequestCard(item, options = {}) {
   const safeCategory = escapeHtml(item.category);
   const safeCondition = escapeHtml(item.condition);
   const safeImage = escapeHtml(item.image);
-  const safeBuyerEmail = escapeHtml(item.buyer_email || "");
+  const safeBuyerUsername = escapeHtml(item.buyer_username || "Unknown");
   const safeSeller = escapeHtml(item.seller || "Unknown");
   const safeReason = escapeHtml(item.reason || "");
   const safeSellerNote = escapeHtml(item.seller_note || "");
@@ -995,7 +995,7 @@ function renderReturnRequestCard(item, options = {}) {
         <div class="price">$${displayPrice}</div>
         <h3>${safeTitle}</h3>
         <p class="meta">${safeCategory} • ${safeCondition}</p>
-        ${isBuyerView ? `<p class="meta"><strong>Seller:</strong> ${safeSeller}</p>` : `<p class="meta"><strong>Buyer:</strong> ${safeBuyerEmail}</p>`}
+        ${isBuyerView ? `<p class="meta"><strong>Seller:</strong> ${safeSeller}</p>` : `<p class="meta"><strong>Buyer:</strong> ${safeBuyerUsername}</p>`}
         <span class="badge ${status}">${escapeHtml(status.charAt(0).toUpperCase() + status.slice(1))}</span>
         <div class="note-box">
           <p class="meta"><strong>Reason:</strong> ${safeReason}</p>
