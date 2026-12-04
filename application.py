@@ -955,10 +955,16 @@ def size_and_fit(data):
 
 @app.route("/api/listings", methods=["POST"])
 def create_listing():
-    data = request.get_json()
-    image = data.get("image") or "https://picsum.photos/300"
+    data = request.get_json() or {}
+    image = data.get("image")
+
+    if not isinstance(image, str) or not image.strip() or "picsum.photos" in image.lower():
+        return jsonify({"error": "Please upload an image before creating a listing."}), 400
+
+    image = image.strip()
 
     field_error = check_listing_fields(data)
+  
     if field_error:
         return jsonify({"error": field_error}), 400
     if contains_profanity(data.get("title")):
@@ -1105,6 +1111,12 @@ def update_listing(listing_id):
         return jsonify({"error": "Authentication required"}), 401
     is_admin = current_session_is_admin()
 
+    image = data.get("image")
+
+    if not isinstance(image, str) or not image.strip() or "picsum.photos" in image.lower():
+        return jsonify({"error": "Please upload a valid product image."}), 400
+
+    data["image"] = image.strip()
     field_error = check_listing_fields(data)
     if field_error:
         return jsonify({"error": field_error}), 400
@@ -1502,19 +1514,15 @@ def get_pin(listing_id):
         if not stored_pin:
             return jsonify({"error": "No PIN set for this listing"}), 400
 
-        is_buyer = False
-        is_seller = False
-        
         cur.execute("SELECT id FROM users WHERE LOWER(email) = LOWER(%s)", (buyer_email,))
         buyer_row = cur.fetchone()
         buyer_id = buyer_row[0] if buyer_row else None
 
-        if buyer_id and int(user_id) == int(buyer_id):
-            is_buyer = True
-        elif int(user_id) == int(seller_id):
-            is_seller = True
-        elif not is_admin:
-            return jsonify({"error": "Not authorized to view this PIN"}), 403
+        if not buyer_id or int(user_id) != int(buyer_id):
+            return jsonify({"error": "Only the buyer can view this PIN"}), 403
+
+        is_buyer = True
+        is_seller = False
 
         return jsonify({
             "success": True,
@@ -1898,7 +1906,6 @@ def get_bought_items(buyer_email):
     } for r in rows]), 200
 
 
-@app.route("/api/returns/buyer/<path:buyer_email>", methods=["GET"])
 @app.route("/api/listings/pending/<path:buyer_email>", methods=["GET"])
 def get_pending_purchases(buyer_email):
     """Get all pending purchases for a buyer (listings where buyer initiated but seller hasn't confirmed)"""
@@ -1949,7 +1956,6 @@ def get_pending_purchases(buyer_email):
         "seller": r[7],
         "status": r[8],
         "buyer_email": r[9],
-        "verification_pin": r[10],
         "pin_expires_at": r[11].isoformat() if r[11] else None,
         "pin_verified_by_seller": r[12],
         "pin_verified_at": r[13].isoformat() if r[13] else None
@@ -2020,7 +2026,11 @@ def get_pending_listings():
             "seller": r[7],
             "status": r[8],
             "buyer_email": r[9],
-            "verification_pin": r[10],
+            "verification_pin": (
+                r[10] if current_user_email and
+                (r[9] or "").lower() == current_user_email
+                else None
+            ),
             "pin_expires_at": r[11].isoformat() if r[11] else None,
             "pin_verified_by_seller": r[12],
             "pin_verified_at": r[13].isoformat() if r[13] else None
