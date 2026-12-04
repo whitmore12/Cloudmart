@@ -322,9 +322,11 @@ async function removeGoneItems() {
       if (res.ok) {
         const listing = await res.json();
         gone = listing.status !== "active";
-        if (!gone && Number(listing.price) !== Number(item.price)) {
-          priceChanges.push((item.title || "an item") + " went from $" + (Number(item.price) || 0).toFixed(2) + " to $" + Number(listing.price).toFixed(2));
-          item.price = listing.price;
+        const refreshedPrice = Number(listing.price);
+        const cartPrice = Number(item.price);
+        if (!gone && Number.isFinite(refreshedPrice) && Number.isFinite(cartPrice) && refreshedPrice !== cartPrice) {
+          priceChanges.push((item.title || "an item") + " went from $" + cartPrice.toFixed(2) + " to $" + refreshedPrice.toFixed(2));
+          item.price = refreshedPrice;
         }
       }
       if (gone) {
