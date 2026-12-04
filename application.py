@@ -1037,10 +1037,16 @@ def get_listing_by_id(listing_id):
 
 @app.route("/api/listings/<int:listing_id>", methods=["PUT"])
 def update_listing(listing_id):
-    data = request.get_json()
+    data = request.get_json() or {}
     user_id = data.get("user_id")
     user_role = data.get("role")
 
+    image = data.get("image")
+
+    if not isinstance(image, str) or not image.strip() or "picsum.photos" in image.lower():
+        return jsonify({"error": "Please upload a valid product image."}), 400
+
+    data["image"] = image.strip()
     field_error = check_listing_fields(data)
     if field_error:
         return jsonify({"error": field_error}), 400
