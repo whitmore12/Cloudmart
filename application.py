@@ -1909,7 +1909,6 @@ def get_pending_listings():
 
         rows = cur.fetchall()
 
-        # Only admins see other people's emails; the role is read from the database.
         cur.execute("SELECT email, role FROM users WHERE id = %s", (user_id,))
         viewer_email, viewer_role = cur.fetchone() or (None, None)
         is_admin = (viewer_role or "").lower() == "admin"
