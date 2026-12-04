@@ -887,10 +887,16 @@ def size_and_fit(data):
 
 @app.route("/api/listings", methods=["POST"])
 def create_listing():
-    data = request.get_json()
-    image = data.get("image") or "https://picsum.photos/300"
+    data = request.get_json() or {}
+    image = data.get("image")
+
+    if not isinstance(image, str) or not image.strip() or "picsum.photos" in image.lower():
+        return jsonify({"error": "Please upload an image before creating a listing."}), 400
+
+    image = image.strip()
 
     field_error = check_listing_fields(data)
+  
     if field_error:
         return jsonify({"error": field_error}), 400
     if contains_profanity(data.get("title")):
