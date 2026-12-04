@@ -2183,8 +2183,9 @@ def review_return_request(return_id):
 
         conn.commit()
       
-        actor = f"Admin (ID: {user_id})" if user_role == "admin" else f"User {user_id}"
-        log_action(actor, "DELETE_LISTING", f"Listing #{listing_id}")
+        reviewer_id = data.get("user_id") or seller_id
+        actor = f"Admin (ID: {reviewer_id})" if user_role == "admin" else f"User {reviewer_id}"
+        log_action(actor, "REVIEW_RETURN", f"Return #{return_id} for listing #{listing_id} {new_status}")
 
         return jsonify({
             "success": True,
