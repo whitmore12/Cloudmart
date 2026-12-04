@@ -224,7 +224,7 @@
         if (listing.fit) document.getElementById("fit").value = listing.fit;
         if (listing.size) document.getElementById("size").value = listing.size;
 
-        window.currentImage = listing.image || "https://picsum.photos/300";
+        window.currentImage = listing.image || "";
       } catch (err) {
         console.error("Error loading listing:", err);
         alert("Error loading listing: " + err.message);
@@ -264,8 +264,13 @@
         return;
       }
 
-      let imageUrl = window.currentImage || "https://picsum.photos/300";
+      let imageUrl = isEditMode ? (window.currentImage || "") : "";
 
+      if (!imageFile && (!imageUrl.trim() || imageUrl.toLowerCase().includes("picsum.photos"))) {
+          alert("Please upload an image of your product before submitting your listing.");
+              return;
+      }
+      
       try {
         if (imageFile) {
           imageUrl = await uploadImageToS3(imageFile);

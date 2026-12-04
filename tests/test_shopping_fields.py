@@ -62,9 +62,17 @@ def seller_id():
     return query("SELECT id FROM users WHERE username = 'seller'")[0][0]
 
 def post(client, **changes):
-    """POST a listing. A valid clothing listing is the default and keyword arguments override fields."""
-    body = {"user_id": seller_id(), "title": "Test item", "price": 20, "category": "Clothing",
-            "condition": "New", "size": "M", "fit": "Women's"}
+    """POST a valid listing with an image by default."""
+    body = {
+        "user_id": seller_id(),
+        "title": "Test item",
+        "price": 20,
+        "category": "Clothing",
+        "condition": "New",
+        "size": "M",
+        "fit": "Women's",
+        "image": "https://example.com/product.jpg"
+    }
     body.update(changes)
     return client.post("/api/listings", json=body)
 
@@ -217,4 +225,60 @@ def test_editing_with_a_bad_category_is_rejected(client):
     res = client.put("/api/listings/%s" % listing_id,
                      json={"user_id": seller_id(), "role": "user", "title": "x", "price": 5,
                            "category": "Nope", "condition": "New", "image": "x"})
+    assert res.status_code == 400
+          
+def test_listing_requires_image(client):
+    res = post(client, image=None)
+
+    assert res.status_code == 400
+    assert query("SELECT COUNT(*) FROM listings")[0][0] == 0
+
+def test_listing_rejects_empty_image(client):
+    res = post(client, image="")
+
+    assert res.status_code == 400          
+
+def test_listing_rejects_random_placeholder(client):
+    res = post(client, image="https://picsum.photos/300")
+
+    assert res.status_code == 400
+
+def test_listing_image_remains_consistent(client):
+    image = "https://example.com/product.jpg"
+
+    res = post(client, image=image)
+    assert res.status_code == 201
+
+    listing_id = res.get_json()["id"]
+
+    for _ in range(3):
+        listing = client.get(
+            "/api/listings/%s" % listing_id
+        ).get_json()
+
+        assert listing["image"] == image   
+
+@pytest.mark.parametrize("invalid_image", [
+    None,
+    "",
+    "https://picsum.photos/300"
+])
+def test_editing_rejects_invalid_image(client, invalid_image):
+    listing_id = post(client).get_json()["id"]
+
+    res = client.put(
+        "/api/listings/%s" % listing_id,
+        json={
+            "user_id": seller_id(),
+            "role": "user",
+            "title": "Test item",
+            "price": 20,
+            "category": "Clothing",
+            "condition": "New",
+            "size": "M",
+            "fit": "Women's",
+            "image": invalid_image
+        }
+    )
+
     assert res.status_code == 400

@@ -73,7 +73,7 @@ body { font-family: system-ui, Arial, sans-serif; background: #f3f0e7; color: #1
 
 <header class="site-header">
   <a class="brand" href="index.html">
-<img src="/Resources/eCampLogo.svg" class="logo" alt="eCamp logo" />
+<img src="/Resources/ecamp_icon.png" class="logo" alt="eCamp logo" />
     <span>eCamp</span>
   </a>
   <div class="nav-menu">
@@ -224,6 +224,14 @@ async function initiatePurchase(listingId, user) {
 }
 
 async function checkout() {
+  // Edited by Makaila Williams 12/3/26
+  // Purpose: check the prices one more time right before paying, if any changed the buyer sees the new total first and has to press checkout again
+  const refreshed = await removeGoneItems();
+  if (refreshed.priceChanged) {
+    renderCart();
+    return;
+  }
+
   const cart = JSON.parse(localStorage.getItem("cart") || "[]");
   const user = JSON.parse(localStorage.getItem("user") || "null");
   const checkoutButton = document.querySelector("#cartContent button[onclick='checkout()']");
@@ -303,6 +311,9 @@ async function removeGoneItems() {
   const cart = JSON.parse(localStorage.getItem("cart")) || [];
   const goneIds = new Set();
   const goneNames = [];
+  // Edited by Makaila Williams 12/3/26
+  // Purpose: the cart keeps the price from when the item was added, but checkout charges the current price, so update it and tell the buyer
+  const priceChanges = [];
 
   for (const item of cart) {
     try {
@@ -311,6 +322,12 @@ async function removeGoneItems() {
       if (res.ok) {
         const listing = await res.json();
         gone = listing.status !== "active";
+        const refreshedPrice = Number(listing.price);
+        const cartPrice = Number(item.price);
+        if (!gone && Number.isFinite(refreshedPrice) && Number.isFinite(cartPrice) && refreshedPrice !== cartPrice) {
+          priceChanges.push((item.title || "an item") + " went from $" + cartPrice.toFixed(2) + " to $" + refreshedPrice.toFixed(2));
+          item.price = refreshedPrice;
+        }
       }
       if (gone) {
         goneIds.add(Number(item.id));
@@ -321,14 +338,23 @@ async function removeGoneItems() {
     }
   }
 
-  if (goneIds.size) {
+  if (goneIds.size || priceChanges.length) {
     localStorage.setItem("cart", JSON.stringify(cart.filter(item => !goneIds.has(Number(item.id)))));
     const notice = document.getElementById("cartNotice");
-    notice.innerText = (goneNames.length === 1 ? "This item is" : "These items are") +
-      " no longer available, so " + (goneNames.length === 1 ? "it was" : "they were") +
-      " taken out of your cart: " + goneNames.join(", ") + ".";
+    const parts = [];
+    if (goneIds.size) {
+      parts.push((goneNames.length === 1 ? "This item is" : "These items are") +
+        " no longer available, so " + (goneNames.length === 1 ? "it was" : "they were") +
+        " taken out of your cart: " + goneNames.join(", ") + ".");
+    }
+    if (priceChanges.length) {
+      parts.push("The price changed: " + priceChanges.join(", ") + ". Check your total, then press checkout again.");
+    }
+    notice.innerText = parts.join(" ");
     notice.style.display = "block";
   }
+
+  return { priceChanged: priceChanges.length > 0 };
 }
 
 renderCart();

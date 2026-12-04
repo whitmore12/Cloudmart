@@ -239,7 +239,7 @@ body { font-family: system-ui, Arial, sans-serif; background: #f3f0e7; color: #1
 
 <header class="site-header">
   <a class="brand" href="index.html">
-    <img src="/Resources/eCampLogo.svg" class="logo" alt="eCamp logo" />
+    <img src="/Resources/ecamp_icon.png" class="logo" alt="eCamp logo" />
     <span>eCamp</span>
   </a>
 
@@ -355,7 +355,8 @@ if (user) {
 
 async function loadWalletBalance() {
   try {
-    const res = await fetch(`${API}/api/wallet/balance?user_id=${user.id}`);
+    const res = await fetch(`${API}/api/wallet/balance`, { credentials: "same-origin" });
+    if (res.status === 401) return;
     const data = await res.json();
     if (res.ok) {
       document.getElementById("walletBalance").textContent = "$" + Number(data.balance).toFixed(2);
@@ -369,7 +370,8 @@ if (!user || user.role !== "admin") {
   if (adminBtn) adminBtn.style.display = "none";
 }
 
-function logout() {
+async function logout() {
+  try { await fetch(`${API}/api/auth/logout`, { method: "POST" }); } catch (e) {}
   localStorage.clear();
   window.location.href = "Signin.html";
 }

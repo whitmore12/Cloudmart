@@ -197,26 +197,67 @@ def test_wallet_gets_the_money_back_when_the_pin_expires(world):
 # --- Pending and bought lists ---
 
 def test_winner_sees_the_item_in_pending_with_the_pin_and_loser_sees_nothing(world):
-    """Scenario: Both try to buy.
-
-    Expected: Alice sees it in her pending list with the PIN, Bob's pending list is empty.
-    """
+    """Buyer sees their pending purchase with the PIN."""
     buy(world, "alice")
     buy(world, "bob")
-    mine = world["client"].get("/api/listings/pending/%s" % (EMAIL % "alice")).get_json()
+
+    mine = world["client"].get(
+        "/api/listings/pending?user_id=%s&role=user" % world["alice"]
+    ).get_json()
+
     assert [i["title"] for i in mine] == ["Hoodie"]
     assert mine[0]["verification_pin"] == pin_of(world)
-    assert world["client"].get("/api/listings/pending/%s" % (EMAIL % "bob")).get_json() == []
+
+    loser = world["client"].get(
+        "/api/listings/pending?user_id=%s&role=user" % world["bob"]
+    ).get_json()
+
+    assert loser == []
 
 def test_seller_sees_the_pending_sale(world):
-    """Scenario: Alice wins.
-
-    Expected: The seller sees the pending sale.
-    """
+    """Seller sees the pending sale without the PIN."""
     buy(world, "alice")
-    res = world["client"].get("/api/listings/pending?user_id=%s&role=user" % world["seller"])
-    assert titles(res) == ["Hoodie"]
 
+    res = world["client"].get(
+        "/api/listings/pending?user_id=%s&role=user" % world["seller"]
+    )
+
+    assert res.status_code == 200
+    assert titles(res) == ["Hoodie"]
+    assert res.get_json()[0]["verification_pin"] is None
+
+def test_seller_cannot_retrieve_buyers_pin(world):
+    buy(world, "alice")
+
+    response = world["client"].get(
+        "/api/listings/%s/get-pin?user_id=%s&role=user"
+        % (world["listing"], world["seller"])
+    )
+
+    assert response.status_code == 403
+
+def test_buyer_can_still_retrieve_own_pin(world):
+    buy(world, "alice")
+
+    response = world["client"].get(
+        "/api/listings/%s/get-pin?user_id=%s&role=user"
+        % (world["listing"], world["alice"])
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["verification_pin"] == pin_of(world)
+
+def test_email_endpoint_does_not_expose_pin(world):
+    buy(world, "alice")
+
+    response = world["client"].get(
+        "/api/listings/pending/%s" % (EMAIL % "alice")
+    )
+
+    assert response.status_code == 200
+    assert titles(response) == ["Hoodie"]
+    assert "verification_pin" not in response.get_json()[0]
+          
 def test_after_confirm_the_item_moves_from_pending_to_bought(world):
     """Scenario: The seller confirms.
 
