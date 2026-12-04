@@ -42,11 +42,14 @@ CORS(app)
 
 
 @app.after_request
-def disable_wallet_api_caching(response):
-    """Wallet data is user-specific and must not be cached by CloudFront."""
-    if request.path.startswith("/api/wallet/"):
+def prevent_api_caching(response):
+    """Prevent CloudFront from caching dynamic API responses."""
+    path = request.path or ""
+    image_routes = ("/api/profile-images/", "/api/listing-images/", "/api/message-images/")
+    if path.startswith("/api/") and not path.startswith(image_routes):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
     return response
 
 
@@ -1151,7 +1154,7 @@ def update_listing(listing_id):
     finally:
         cur.close()
         conn.close()
-#Tyson
+#vaughn
 
 # Edited By Taj Brown
 @app.route("/api/listings/<int:listing_id>/mark-sold", methods=["PUT"])
@@ -1279,7 +1282,6 @@ def cleanup_expired_pins():
     conn = get_db_connection()
     cur = conn.cursor()
     try:
-        # Find all pending listings with expired PINs
         cur.execute("""
             SELECT 
                 l.id, l.user_id, l.buyer_email, l.price, l.verification_pin, l.pin_expires_at
@@ -1295,23 +1297,19 @@ def cleanup_expired_pins():
         for listing in expired_listings:
             listing_id, seller_id, buyer_email, price, pin, pin_expires_at = listing
             
-            # Find buyer by email
             cur.execute("SELECT id FROM users WHERE LOWER(email) = LOWER(%s)", (buyer_email,))
             buyer_row = cur.fetchone()
             if not buyer_row:
                 continue
             buyer_id = buyer_row[0]
             
-            # Refund buyer's pirate_dollars
             cur.execute("UPDATE users SET pirate_dollars = pirate_dollars + %s WHERE id = %s", (price, buyer_id))
             
-            # Create refund transaction
             cur.execute("""
                 INSERT INTO transactions (from_user_id, to_user_id, amount, type)
                 VALUES (%s, %s, %s, 'refund')
             """, (seller_id, buyer_id, price))
             
-            # Reset listing to active and clear PIN fields
             cur.execute("""
                 UPDATE listings
                 SET status = 'active',
