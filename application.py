@@ -964,7 +964,7 @@ def create_listing():
     image = image.strip()
 
     field_error = check_listing_fields(data)
-  
+
     if field_error:
         return jsonify({"error": field_error}), 400
     if contains_profanity(data.get("title")):
