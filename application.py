@@ -1036,7 +1036,6 @@ def get_listings():
             l.image,
             COALESCE(NULLIF(l.seller, ''), u.username) AS seller,
             COALESCE(l.status, 'active') AS status,
-            l.buyer_email,
             l.size,
             l.fit
         FROM listings l
@@ -1059,9 +1058,8 @@ def get_listings():
     "image": r[6],
     "seller": r[7],
     "status": r[8],
-    "buyer_email": r[9],
-    "size": r[10],
-    "fit": r[11]
+    "size": r[9],
+    "fit": r[10]
     } for r in rows]), 200
 
 
@@ -1081,7 +1079,6 @@ def get_listing_by_id(listing_id):
             l.image,
             COALESCE(NULLIF(l.seller, ''), u.username) AS seller,
             COALESCE(l.status, 'active') AS status,
-            l.buyer_email,
             l.size,
             l.fit
         FROM listings l
@@ -1106,9 +1103,8 @@ def get_listing_by_id(listing_id):
     "image": row[6],
     "seller": row[7],
     "status": row[8],
-    "buyer_email": row[9],
-    "size": row[10],
-    "fit": row[11]
+    "size": row[9],
+    "fit": row[10]
     }), 200
 
 
@@ -1825,7 +1821,9 @@ def get_listings_by_seller(username):
             l.image,
             COALESCE(NULLIF(l.seller, ''), u.username) AS seller,
             COALESCE(l.status, 'active') AS status,
-            l.buyer_email
+            (SELECT b.username FROM users b
+             WHERE LOWER(b.email) = LOWER(l.buyer_email)
+             LIMIT 1) AS buyer_username
         FROM listings l
         LEFT JOIN users u ON l.user_id = u.id
         WHERE LOWER(COALESCE(NULLIF(l.seller, ''), u.username)) = LOWER(%s)
@@ -1846,7 +1844,7 @@ def get_listings_by_seller(username):
     "image": r[6],
     "seller": r[7],
     "status": r[8],
-    "buyer_email": r[9]
+    "buyer_username": r[9]
     } for r in rows]), 200
 
 #Nickodemus
@@ -2026,27 +2024,35 @@ def get_pending_listings():
             """, (user_id, user_id))
 
         rows = cur.fetchall()
-        
+
+        cur.execute("SELECT email, role FROM users WHERE id = %s", (user_id,))
+        viewer_email, viewer_role = cur.fetchone() or (None, None)
+        is_admin = (viewer_role or "").lower() == "admin"
+
+        def visible_email(email):
+            is_own = (email or "").lower() == (viewer_email or "").lower()
+            return email if is_admin or is_own else None
+
         return jsonify([{
-            "id": r[0],
-            "user_id": r[1],
-            "title": r[2],
-            "price": float(r[3]) if r[3] is not None else 0,
-            "category": r[4],
-            "condition": r[5],
-            "image": r[6],
-            "seller": r[7],
-            "status": r[8],
-            "buyer_email": r[9],
-            "verification_pin": (
-                r[10] if current_user_email and
-                (r[9] or "").lower() == current_user_email
-                else None
-            ),
-            "pin_expires_at": r[11].isoformat() if r[11] else None,
-            "pin_verified_by_seller": r[12],
-            "pin_verified_at": r[13].isoformat() if r[13] else None
-        } for r in rows]), 200
+          "id": r[0],
+          "user_id": r[1],
+          "title": r[2],
+          "price": float(r[3]) if r[3] is not None else 0,
+          "category": r[4],
+          "condition": r[5],
+          "image": r[6],
+          "seller": r[7],
+          "status": r[8],
+          "buyer_email": visible_email(r[9]),
+          "verification_pin": (
+            r[10] if current_user_email and
+            (r[9] or "").lower() == current_user_email
+            else None
+          ),
+          "pin_expires_at": r[11].isoformat() if r[11] else None,
+          "pin_verified_by_seller": r[12],
+          "pin_verified_at": r[13].isoformat() if r[13] else None
+          } for r in rows]), 200
 
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -2214,7 +2220,7 @@ def get_return_requests_for_seller(seller_id):
             l.condition,
             l.image,
             COALESCE(NULLIF(l.seller, ''), u.username) AS seller,
-            rr.buyer_email,
+            (SELECT b.username FROM users b WHERE b.id = rr.buyer_id) AS buyer_username,
             rr.reason,
             rr.status,
             rr.seller_note,
@@ -2242,7 +2248,7 @@ def get_return_requests_for_seller(seller_id):
         "condition": r[5],
         "image": r[6],
         "seller": r[7],
-        "buyer_email": r[8],
+        "buyer_username": r[8],
         "reason": r[9],
         "status": r[10],
         "seller_note": r[11],
@@ -2890,7 +2896,8 @@ def get_admin_dashboard():
                 condition,
                 seller,
                 status,
-                buyer_email
+                buyer_email,
+                (SELECT username FROM users WHERE users.id = listings.user_id) AS username
             FROM listings
             ORDER BY id DESC
         """)
@@ -2944,7 +2951,8 @@ def get_admin_dashboard():
                     "condition": r[5],
                     "seller": r[6],
                     "status": r[7],
-                    "buyer_email": r[8]
+                    "buyer_email": r[8],
+                    "username": r[9]
                 }
                 for r in listing_rows
             ],
