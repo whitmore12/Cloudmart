@@ -109,24 +109,34 @@ if (user) userDisplay.textContent = "Hi, " + (user.username || "User");
 else window.location.href = "Signin.html";
 
 async function logout() {
-  try { await fetch(`${API}/api/auth/logout`, { method: "POST" }); } catch (e) {}
+  try { await fetch(`${API}/api/auth/logout`, { method: "POST", credentials: "same-origin" }); } catch (e) {}
   localStorage.clear();
   window.location.href = "Signin.html";
 }
 
+function requireSignIn() {
+  localStorage.removeItem("user");
+  window.location.href = "Signin.html?next=wallet.html";
+}
+
 async function loadBalance() {
   try {
-    const res = await fetch(`${API}/api/wallet/balance?user_id=${user.id}`);
+    const res = await fetch(`${API}/api/wallet/balance`, { credentials: "same-origin" });
+    if (res.status === 401) { requireSignIn(); return; }
     const data = await res.json();
-    if (res.ok) document.getElementById("balance").textContent = "$" + Number(data.balance).toFixed(2);
+    if (!res.ok) throw new Error(data.error || "Could not load balance");
+    document.getElementById("balance").textContent = "$" + Number(data.balance).toFixed(2);
   } catch (e) { console.error(e); }
 }
 
 async function loadHistory() {
   try {
-    const res = await fetch(`${API}/api/wallet/history?user_id=${user.id}&limit=20`);
+    const res = await fetch(`${API}/api/wallet/history?limit=20`, { credentials: "same-origin" });
+    if (res.status === 401) { requireSignIn(); return; }
     const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not load history");
     const el = document.getElementById("history");
+    if (!Array.isArray(data)) throw new Error(data.error || "Could not load history");
     if (!data.length) { el.innerHTML = '<p class="muted">No transactions yet</p>'; return; }
     el.innerHTML = data.map(tx => {
       const outgoing = tx.from_user_id === user.id;
@@ -163,13 +173,15 @@ async function sendMoney(e) {
 
     const authRes = await fetch(`${API}/api/auth/login`, {
       method: "POST", headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
       body: JSON.stringify({ username: user.username, password })
     });
     if (!authRes.ok) throw new Error("Incorrect password");
 
     const res = await fetch(`${API}/api/wallet/transfer`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ buyer_id: user.id, seller_id: userData.id, amount })
+      credentials: "same-origin",
+      body: JSON.stringify({ seller_id: userData.id, amount })
     });
     const data = await res.json();
     if (data.success) {
@@ -189,9 +201,11 @@ async function adjustMoney(action) {
   try {
     const res = await fetch(`${API}/api/wallet/adjust`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ user_id: user.id, amount, action })
+      credentials: "same-origin",
+      body: JSON.stringify({ amount, action })
     });
     const data = await res.json();
+    if (res.status === 401) { requireSignIn(); return; }
     if (!res.ok || !data.success) throw new Error(data.error || "Request failed");
     msg.textContent = action === "add" ? "Money added!" : "Money removed!";
     msg.className = "success";

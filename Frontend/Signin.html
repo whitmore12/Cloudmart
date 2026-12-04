@@ -215,7 +215,9 @@
         if (!isCreateMode) {
           // Store entire user object to include roles for index.html
           localStorage.setItem("user", JSON.stringify(data.user));
-          window.location.href = data.user.role === "admin" ? "admin.html" : "index.html";
+          const next = new URLSearchParams(window.location.search).get("next");
+          const safeNext = next && /^[\w.-]+\.html$/.test(next) ? next : null;
+          window.location.href = safeNext || (data.user.role === "admin" ? "admin.html" : "index.html");
         } else {
           setMsg("Account created! Please sign in.", false);
           toggleMode.click();
