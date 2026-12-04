@@ -44,6 +44,16 @@ def page(browser, site):
     pg.on("dialog", lambda d: (pg.dialogs.append(d.message), d.accept()))
     fake_backend(pg)
 
+    pg.route(
+        re.compile(r".*/api/uploads/listing$"),
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({
+                "imageUrl": "https://example.com/product.jpg"
+            })
+        )
+    )
     def listings(route):
         if route.request.method in ("POST", "PUT"):
             pg.posted.append((route.request.method, json.loads(route.request.post_data)))
@@ -56,13 +66,20 @@ def page(browser, site):
     assert pg.errors == []
     pg.close()
 
-def fill(page, category, condition="New"):
-    """Fill in the fields every listing needs, leaving size and fit to the test."""
+def fill(page, category, condition="New", with_image=True):
+    """Fill in the required listing fields."""
     page.fill("#title", "Test item")
     page.fill("#price", "20.50")
     page.select_option("#category", category)
     page.select_option("#condition", condition)
 
+    if with_image:
+        page.locator("#image").set_input_files({
+            "name": "product.png",
+            "mimeType": "image/png",
+            "buffer": b"test image"
+        })
+              
 def submit(page):
     """Press the create button and give the page a moment to react."""
     page.click("#submitBtn")
@@ -230,4 +247,22 @@ def test_editing_a_listing_sends_a_put_with_the_new_size(browser, site):
     page.click("#submitBtn")
     page.wait_for_timeout(600)
     assert posted[0]["size"] == "XL" and posted[0]["fit"] == "Men's"
+    assert posted[0]["image"] == saved["image"]
     page.close()
+
+def test_listing_without_image_is_not_sent(page):
+    fill(page, "Books", with_image=False)
+    submit(page)
+
+    assert "Please upload an image" in page.dialogs[0]
+    assert page.posted == []
+
+def test_listing_sends_uploaded_image(page):
+    fill(page, "Books")
+    submit(page)
+
+    assert len(page.posted) == 1
+    method, body = page.posted[0]
+
+    assert method == "POST"
+    assert body["image"] == "https://example.com/product.jpg"
