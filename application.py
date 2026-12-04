@@ -1102,7 +1102,7 @@ def update_listing(listing_id):
     finally:
         cur.close()
         conn.close()
-#Tyson
+#vaughn
 
 # Edited By Taj Brown
 @app.route("/api/listings/<int:listing_id>/mark-sold", methods=["PUT"])
