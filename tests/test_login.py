@@ -14,6 +14,10 @@ def client():
     return app.test_client()
 
 
+@pytest.mark.skipif(
+    not os.getenv("CLOUDMART_TEST_DSN"),
+    reason="requires CLOUDMART_TEST_DSN pointing to a disposable test database",
+)
 def test_login_wrong_pass(client):
     res = client.post("/api/auth/login", json={"username": "admin" + uuid.uuid4().hex, "password": "x"})
     assert res.status_code == 401
