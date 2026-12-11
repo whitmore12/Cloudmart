@@ -160,7 +160,7 @@
     <thead>
       <tr>
         <th>ID</th>
-        <th>User</th>
+        <th>Username</th>
         <th>Title</th>
         <th>Price</th>
         <th>Status</th>
@@ -280,7 +280,7 @@ async function loadAdminDashboard() {
     listingsTable.innerHTML += `
       <tr>
         <td>${l.id}</td>
-        <td>${l.user_id}</td>
+        <td>${escapeHtml(l.username || l.seller || "Unknown")}</td>
         <td>${escapeHtml(l.title)}</td>
         <td>$${l.price}</td>
         <td>${l.status}</td>
