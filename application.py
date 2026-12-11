@@ -2882,17 +2882,18 @@ def get_admin_dashboard():
 
         cur.execute("""
             SELECT
-                id,
-                user_id,
-                title,
-                price,
-                category,
-                condition,
-                seller,
-                status,
-                buyer_email
-            FROM listings
-            ORDER BY id DESC
+                l.id,
+                l.user_id,
+                l.title,
+                l.price,
+                l.category,
+                l.condition,
+                COALESCE(NULLIF(l.seller, ''), u.username) AS username,
+                l.status,
+                l.buyer_email
+            FROM listings l
+            LEFT JOIN users u ON u.id = l.user_id
+            ORDER BY l.id DESC
         """)
         listing_rows = cur.fetchall()
 
@@ -2942,6 +2943,7 @@ def get_admin_dashboard():
                     "price": float(r[3]) if r[3] is not None else 0,
                     "category": r[4],
                     "condition": r[5],
+                    "username": r[6],
                     "seller": r[6],
                     "status": r[7],
                     "buyer_email": r[8]
